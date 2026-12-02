@@ -1,432 +1,425 @@
 /**
- * Camada de armazenamento desacoplada.
- * Hoje salva localmente no aparelho (100% gratuito e instantâneo).
- * Na etapa de Nuvem (Supabase Free Tier), apenas este arquivo será expandido
- * para sincronizar automaticamente entre celular e computador.
+ * Camada de Dados — Caixa Escolar Fácil (Estrutura v2: Caixas -> Tópicos -> Entradas/Saídas)
+ * - Cada Caixa tem um nome editável e agrupa Tópicos.
+ * - Cada Tópico guarda informações de conta/origem da verba e recebe movimentações (entra/sai dinheiro).
+ * - Valores sempre em centavos inteiros para evitar erros decimais.
  */
 
 import { gerarHashPin, limparTexto } from './security.js';
-import { obterSlugEscolaUrl } from './rpmaster_bridge.js';
 
-const CHAVE_DADOS_BASE = 'cef_dados_escola_v1';
-const CHAVE_SESSAO_LEMBRAR_BASE = 'cef_sessao_lembrar_v1';
+const CHAVE_DADOS = 'cef_caixas_topicos_v2';
+const CHAVE_SESSAO_LEMBRAR = 'cef_sessao_lembrar_v1';
 const CHAVE_PREF_LETRA = 'cef_letra_extra_grande_v1';
 
-let _sincronizadorNuvem = null;
-
-export function registrarSincronizadorNuvem(fn) {
-  _sincronizadorNuvem = typeof fn === 'function' ? fn : null;
+function dataDiasAtras(dias) {
+  const d = new Date();
+  d.setDate(d.getDate() - dias);
+  const ano = d.getFullYear();
+  const mes = String(d.getMonth() + 1).padStart(2, '0');
+  const dia = String(d.getDate()).padStart(2, '0');
+  return `${ano}-${mes}-${dia}`;
 }
 
-function chaveDadosEscopada() {
-  const slug = obterSlugEscolaUrl();
-  return slug ? `${CHAVE_DADOS_BASE}__${slug}` : CHAVE_DADOS_BASE;
-}
-
-function chaveSessaoEscopada() {
-  const slug = obterSlugEscolaUrl();
-  return slug ? `${CHAVE_SESSAO_LEMBRAR_BASE}__${slug}` : CHAVE_SESSAO_LEMBRAR_BASE;
-}
-
-const VERBAS_PADRAO = [
-  { id: 'verba-pdde', nome: 'PDDE Básico', icone: 'escola', arquivada: false },
-  { id: 'verba-merenda', nome: 'Merenda Escolar', icone: 'merenda', arquivada: false },
-  { id: 'verba-reparos', nome: 'Pequenos Reparos', icone: 'reparo', arquivada: false },
-  { id: 'verba-pedagogico', nome: 'Material Pedagógico', icone: 'livros', arquivada: false },
-];
-
-function criarExemplosIniciais() {
-  const hoje = new Date();
-  const formatarDia = (diasAtras) => {
-    const d = new Date(hoje);
-    d.setDate(d.getDate() - diasAtras);
-    const ano = d.getFullYear();
-    const mes = String(d.getMonth() + 1).padStart(2, '0');
-    const dia = String(d.getDate()).padStart(2, '0');
-    return `${ano}-${mes}-${dia}`;
-  };
-
-  return [
+function criarDadosDemonstracao() {
+  const caixas = [
     {
-      id: 'nota-ex-1',
-      tipo: 'entrada',
-      verbaId: 'verba-pdde',
-      valorCentavos: 1200000, // R$ 12.000,00
-      data: formatarDia(10),
-      descricao: 'Repasse Semestral PDDE Básico',
-      fornecedorNome: 'FNDE / Secretaria de Educação',
-      temNotinha: true,
+      id: 'caixa-pdde',
+      nome: 'PDDE e Recursos Federais',
+      descricao: 'Verbas federais recebidas direto na conta da escola',
+      topicos: [
+        {
+          id: 'top-pdde-basico',
+          nome: 'PDDE Básico',
+          contaInfo: 'Banco do Brasil • Ag. 1234-5 • Conta 45.678-9',
+          origemVerba: 'Repasse Semestral FNDE',
+          observacoes: 'Usar para material de expediente, papelaria e manutenção básica.',
+        },
+        {
+          id: 'top-pdde-qualidade',
+          nome: 'PDDE Qualidade',
+          contaInfo: 'Banco do Brasil • Ag. 1234-5 • Conta 45.680-0',
+          origemVerba: 'Repasse Anual FNDE',
+          observacoes: 'Reservado para livros, jogos educativos e projetos pedagógicos.',
+        },
+      ],
     },
     {
-      id: 'nota-ex-2',
-      tipo: 'entrada',
-      verbaId: 'verba-merenda',
-      valorCentavos: 450000, // R$ 4.500,00
-      data: formatarDia(8),
-      descricao: 'Verba Mensal da Merenda Escolar',
-      fornecedorNome: 'Secretaria Municipal de Educação',
-      temNotinha: true,
+      id: 'caixa-merenda',
+      nome: 'Merenda Escolar',
+      descricao: 'Controle exclusivo das verbas de alimentação dos alunos',
+      topicos: [
+        {
+          id: 'top-merenda-mensal',
+          nome: 'Verba Mensal Merenda',
+          contaInfo: 'Caixa Econômica • Ag. 0412 • Conta 00123-4',
+          origemVerba: 'Secretaria de Educação (PNAE)',
+          observacoes: 'Compras semanais de hortifruti, carnes e mantimentos.',
+        },
+      ],
     },
     {
-      id: 'nota-ex-3',
-      tipo: 'entrada',
-      verbaId: 'verba-reparos',
-      valorCentavos: 250000, // R$ 2.500,00
-      data: formatarDia(7),
-      descricao: 'Verba para Manutenção e Pequenos Reparos',
-      fornecedorNome: 'Caixa Escolar',
-      temNotinha: true,
-    },
-    {
-      id: 'nota-ex-4',
-      tipo: 'gasto',
-      verbaId: 'verba-pdde',
-      valorCentavos: 84590, // R$ 845,90
-      data: formatarDia(5),
-      descricao: 'Compra de 20 caixas de papel sulfite A4 e cartolinas',
-      fornecedorNome: 'Papelaria Central Ltda',
-      temNotinha: true,
-    },
-    {
-      id: 'nota-ex-5',
-      tipo: 'gasto',
-      verbaId: 'verba-merenda',
-      valorCentavos: 132050, // R$ 1.320,50
-      data: formatarDia(3),
-      descricao: 'Frutas, legumes e verduras frescas da semana',
-      fornecedorNome: 'Hortifruti Bom Preço',
-      temNotinha: true,
-    },
-    {
-      id: 'nota-ex-6',
-      tipo: 'gasto',
-      verbaId: 'verba-reparos',
-      valorCentavos: 38000, // R$ 380,00
-      data: formatarDia(1),
-      descricao: 'Troca de 4 torneiras do pátio e conserto de vazamento',
-      fornecedorNome: 'Sr. José — Encanador',
-      temNotinha: false,
+      id: 'caixa-apm',
+      nome: 'Caixa Escolar / Manutenção',
+      descricao: 'Pequenos reparos, contas do dia a dia e arrecadações da APM',
+      topicos: [
+        {
+          id: 'top-reparos',
+          nome: 'Pequenos Reparos',
+          contaInfo: 'Banco do Brasil • Conta APM 98.765-1',
+          origemVerba: 'Verba de Manutenção + APM',
+          observacoes: 'Consertos hidráulicos, elétricos, chaves e lâmpadas.',
+        },
+      ],
     },
   ];
+
+  const movimentacoes = [
+    {
+      id: 'mov-ex-1',
+      caixaId: 'caixa-pdde',
+      topicoId: 'top-pdde-basico',
+      tipo: 'entrada',
+      valorCentavos: 1200000,
+      data: dataDiasAtras(10),
+      descricao: 'Repasse 1ª parcela PDDE Básico',
+      temNotinha: false,
+      anexoId: null,
+    },
+    {
+      id: 'mov-ex-2',
+      caixaId: 'caixa-pdde',
+      topicoId: 'top-pdde-basico',
+      tipo: 'gasto',
+      valorCentavos: 84590,
+      data: dataDiasAtras(5),
+      descricao: 'Compra de 20 caixas de papel sulfite A4 e cartolinas',
+      temNotinha: false,
+      anexoId: null,
+    },
+    {
+      id: 'mov-ex-3',
+      caixaId: 'caixa-pdde',
+      topicoId: 'top-pdde-qualidade',
+      tipo: 'entrada',
+      valorCentavos: 350000,
+      data: dataDiasAtras(9),
+      descricao: 'Crédito PDDE Qualidade — Sala de Leitura',
+      temNotinha: false,
+      anexoId: null,
+    },
+    {
+      id: 'mov-ex-4',
+      caixaId: 'caixa-merenda',
+      topicoId: 'top-merenda-mensal',
+      tipo: 'entrada',
+      valorCentavos: 450000,
+      data: dataDiasAtras(8),
+      descricao: 'Repasse mensal da alimentação escolar',
+      temNotinha: false,
+      anexoId: null,
+    },
+    {
+      id: 'mov-ex-5',
+      caixaId: 'caixa-merenda',
+      topicoId: 'top-merenda-mensal',
+      tipo: 'gasto',
+      valorCentavos: 132050,
+      data: dataDiasAtras(3),
+      descricao: 'Frutas, legumes e verduras frescas da semana',
+      temNotinha: false,
+      anexoId: null,
+    },
+    {
+      id: 'mov-ex-6',
+      caixaId: 'caixa-apm',
+      topicoId: 'top-reparos',
+      tipo: 'entrada',
+      valorCentavos: 250000,
+      data: dataDiasAtras(7),
+      descricao: 'Saldo inicial reservado para manutenção',
+      temNotinha: false,
+      anexoId: null,
+    },
+    {
+      id: 'mov-ex-7',
+      caixaId: 'caixa-apm',
+      topicoId: 'top-reparos',
+      tipo: 'gasto',
+      valorCentavos: 38000,
+      data: dataDiasAtras(1),
+      descricao: 'Troca de 4 torneiras do pátio e conserto de vazamento',
+      temNotinha: false,
+      anexoId: null,
+    },
+  ];
+
+  return { caixas, movimentacoes };
 }
 
-/**
- * Carrega o estado completo da escola. Se for a primeira vez, inicializa com
- * PIN padrão "1234" (em hash SHA-256) e exemplos escolares realistas.
- */
 export async function carregarEstadoEscola() {
   try {
-    const salvo = typeof localStorage !== 'undefined' ? localStorage.getItem(chaveDadosEscopada()) : null;
-    if (salvo) {
-      const dados = JSON.parse(salvo);
-      if (dados && Array.isArray(dados.verbas) && Array.isArray(dados.lancamentos)) {
-        return dados;
+    if (typeof localStorage !== 'undefined') {
+      const salvo = localStorage.getItem(CHAVE_DADOS);
+      if (salvo) {
+        const dados = JSON.parse(salvo);
+        if (dados && Array.isArray(dados.caixas) && Array.isArray(dados.movimentacoes)) {
+          if (dados.escola && dados.escola.nome === 'E.M. Prof. Maria Helena') {
+            dados.escola.nome = 'CE COMPOSITOR LUIZ CARLOS DA VILA';
+            salvarEstadoEscola(dados);
+          }
+          return dados;
+        }
       }
     }
   } catch {
-    // Se houver corrupção de JSON, recria estado limpo com segurança
+    // Recria estado limpo caso haja erro de leitura
   }
 
   const pinHashPadrao = await gerarHashPin('1234');
+  const demo = criarDadosDemonstracao();
   const estadoInicial = {
     escola: {
-      nome: 'E.M. Prof. Maria Helena',
+      nome: 'CE COMPOSITOR LUIZ CARLOS DA VILA',
       pinHash: pinHashPadrao,
       usandoPinPadrao: true,
     },
     modoDemonstracao: true,
-    verbas: structuredClone(VERBAS_PADRAO),
-    lancamentos: criarExemplosIniciais(),
-    fornecedores: [
-      { id: 'forn-1', nome: 'Papelaria Central Ltda', telefone: '(11) 99999-1111', observacao: 'Material de expediente' },
-      { id: 'forn-2', nome: 'Hortifruti Bom Preço', telefone: '(11) 98888-2222', observacao: 'Merenda semanal' },
-      { id: 'forn-3', nome: 'Sr. José — Encanador', telefone: '(11) 97777-3333', observacao: 'Pequenos reparos hidráulicos' },
-    ],
+    caixas: demo.caixas,
+    movimentacoes: demo.movimentacoes,
   };
 
   salvarEstadoEscola(estadoInicial);
   return estadoInicial;
 }
 
-let _suspenderPersistencia = false;
-
-export function executarEmRascunho(fn) {
-  _suspenderPersistencia = true;
-  try {
-    return fn();
-  } finally {
-    _suspenderPersistencia = false;
-  }
-}
-
-export function salvarEstadoEscola(estado, { ignorarNuvem = false } = {}) {
-  if (_suspenderPersistencia) return;
+export function salvarEstadoEscola(estado) {
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(chaveDadosEscopada(), JSON.stringify(estado));
-  }
-  if (!ignorarNuvem && _sincronizadorNuvem) {
-    _sincronizadorNuvem(estado);
+    localStorage.setItem(CHAVE_DADOS, JSON.stringify(estado));
   }
 }
 
-export function adicionarNovaVerba(estado, nome, icone) {
-  const nomeLimpo = limparTexto(nome, 40);
+/* ==========================================================================
+   OPERAÇÕES DE CAIXAS
+   ========================================================================== */
+export function criarCaixa(estado, { nome, descricao = '' }) {
+  const nomeLimpo = limparTexto(nome, 50);
   if (!nomeLimpo) {
-    throw new Error('Digite um nome para a nova verba.');
+    throw new Error('Digite um nome para a caixa.');
   }
 
-  const jaExiste = estado.verbas.some(
-    (v) => v.nome.toLowerCase() === nomeLimpo.toLowerCase() && !v.arquivada
-  );
-  if (jaExiste) {
-    throw new Error('Já existe uma verba com esse nome.');
-  }
-
-  const novaVerba = {
-    id: `verba-${Date.now()}`,
+  const novaCaixa = {
+    id: `caixa-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     nome: nomeLimpo,
-    icone: icone || 'verba',
-    arquivada: false,
+    descricao: limparTexto(descricao, 120),
+    topicos: [
+      {
+        id: `top-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        nome: 'Tópico Principal',
+        contaInfo: '',
+        origemVerba: '',
+        observacoes: '',
+      },
+    ],
   };
 
-  estado.verbas.push(novaVerba);
+  estado.caixas.push(novaCaixa);
   salvarEstadoEscola(estado);
-  return novaVerba;
+  return novaCaixa;
 }
 
-/**
- * Edita o nome e o ícone de uma verba existente (inclusive as pré-definidas).
- */
-export function editarVerba(estado, verbaId, { nome, icone }) {
-  const verba = estado.verbas.find((v) => v.id === verbaId);
-  if (!verba) {
-    throw new Error('Verba não encontrada.');
-  }
+export function editarCaixa(estado, caixaId, { nome, descricao = '' }) {
+  const caixa = estado.caixas.find((c) => c.id === caixaId);
+  if (!caixa) throw new Error('Caixa não encontrada.');
 
-  const nomeLimpo = limparTexto(nome, 40);
-  if (!nomeLimpo) {
-    throw new Error('Digite um nome válido para a verba.');
-  }
+  const nomeLimpo = limparTexto(nome, 50);
+  if (!nomeLimpo) throw new Error('Digite um nome válido para a caixa.');
 
-  const jaExiste = estado.verbas.some(
-    (v) => v.id !== verbaId && !v.arquivada && v.nome.toLowerCase() === nomeLimpo.toLowerCase()
-  );
-  if (jaExiste) {
-    throw new Error('Já existe outra verba com esse nome.');
-  }
-
-  verba.nome = nomeLimpo;
-  if (icone) {
-    verba.icone = icone;
-  }
-
+  caixa.nome = nomeLimpo;
+  caixa.descricao = limparTexto(descricao, 120);
   salvarEstadoEscola(estado);
-  return verba;
+  return caixa;
 }
 
-/**
- * Remove uma verba se estiver vazia, ou arquiva se já possuir notas lançadas
- * (protegendo o histórico financeiro da escola).
- */
-export function removerOuArquivarVerba(estado, verbaId) {
-  const verbasAtivas = estado.verbas.filter((v) => !v.arquivada);
-  if (verbasAtivas.length <= 1) {
-    throw new Error('A escola precisa ter pelo menos 1 verba ativa.');
-  }
+export function excluirCaixa(estado, caixaId) {
+  const indice = estado.caixas.findIndex((c) => c.id === caixaId);
+  if (indice === -1) return [];
 
-  const indice = estado.verbas.findIndex((v) => v.id === verbaId);
-  if (indice === -1) {
-    throw new Error('Verba não encontrada.');
-  }
-
-  const temNotas = estado.lancamentos.some((n) => n.verbaId === verbaId);
-  if (temNotas) {
-    estado.verbas[indice].arquivada = true;
-    salvarEstadoEscola(estado);
-    return { acao: 'arquivada' };
-  }
-
-  estado.verbas.splice(indice, 1);
+  estado.caixas.splice(indice, 1);
+  const removidas = estado.movimentacoes.filter((m) => m.caixaId === caixaId);
+  estado.movimentacoes = estado.movimentacoes.filter((m) => m.caixaId !== caixaId);
   salvarEstadoEscola(estado);
-  return { acao: 'excluida' };
+  return removidas;
 }
 
-/**
- * Adiciona um novo fornecedor ou prestador de serviço.
- */
-export function adicionarFornecedor(estado, { nome, telefone, observacao }) {
-  const nomeLimpo = limparTexto(nome, 80);
-  if (!nomeLimpo) {
-    throw new Error('Digite o nome do fornecedor ou prestador.');
-  }
+/* ==========================================================================
+   OPERAÇÕES DE TÓPICOS DENTRO DA CAIXA
+   ========================================================================== */
+export function criarTopico(estado, caixaId, { nome, contaInfo = '', origemVerba = '', observacoes = '' }) {
+  const caixa = estado.caixas.find((c) => c.id === caixaId);
+  if (!caixa) throw new Error('Caixa não encontrada.');
 
-  const jaExiste = estado.fornecedores.some(
-    (f) => f.nome.toLowerCase() === nomeLimpo.toLowerCase()
-  );
-  if (jaExiste) {
-    throw new Error('Já existe um fornecedor com esse nome cadastrado.');
-  }
+  const nomeLimpo = limparTexto(nome, 50);
+  if (!nomeLimpo) throw new Error('Digite um nome para o tópico.');
 
-  const novoFornecedor = {
-    id: `forn-${Date.now()}`,
+  const novoTopico = {
+    id: `top-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     nome: nomeLimpo,
-    telefone: limparTexto(telefone || '', 25),
-    observacao: limparTexto(observacao || '', 120),
+    contaInfo: limparTexto(contaInfo, 120),
+    origemVerba: limparTexto(origemVerba, 120),
+    observacoes: limparTexto(observacoes, 260),
   };
 
-  estado.fornecedores.push(novoFornecedor);
+  caixa.topicos.push(novoTopico);
   salvarEstadoEscola(estado);
-  return novoFornecedor;
+  return novoTopico;
 }
 
-/**
- * Remove um fornecedor do cadastro.
- */
-export function removerFornecedor(estado, fornecedorId) {
-  const indice = estado.fornecedores.findIndex((f) => f.id === fornecedorId);
-  if (indice === -1) return false;
-  estado.fornecedores.splice(indice, 1);
+export function editarTopico(estado, caixaId, topicoId, { nome, contaInfo = '', origemVerba = '', observacoes = '' }) {
+  const caixa = estado.caixas.find((c) => c.id === caixaId);
+  if (!caixa) throw new Error('Caixa não encontrada.');
+
+  const topico = caixa.topicos.find((t) => t.id === topicoId);
+  if (!topico) throw new Error('Tópico não encontrado.');
+
+  const nomeLimpo = limparTexto(nome, 50);
+  if (!nomeLimpo) throw new Error('Digite um nome para o tópico.');
+
+  topico.nome = nomeLimpo;
+  topico.contaInfo = limparTexto(contaInfo, 120);
+  topico.origemVerba = limparTexto(origemVerba, 120);
+  topico.observacoes = limparTexto(observacoes, 260);
   salvarEstadoEscola(estado);
-  return true;
+  return topico;
 }
 
-/**
- * Arquiva ou desarquiva uma verba (não apaga o histórico do dinheiro).
- */
-export function alternarStatusVerba(estado, verbaId) {
-  const verba = estado.verbas.find((v) => v.id === verbaId);
-  if (!verba) return false;
-  verba.arquivada = !verba.arquivada;
+export function excluirTopico(estado, caixaId, topicoId) {
+  const caixa = estado.caixas.find((c) => c.id === caixaId);
+  if (!caixa) throw new Error('Caixa não encontrada.');
+  if (caixa.topicos.length <= 1) {
+    throw new Error('A caixa precisa manter pelo menos 1 tópico dentro dela.');
+  }
+
+  const indice = caixa.topicos.findIndex((t) => t.id === topicoId);
+  if (indice === -1) return [];
+
+  caixa.topicos.splice(indice, 1);
+  const removidas = estado.movimentacoes.filter((m) => m.topicoId === topicoId);
+  estado.movimentacoes = estado.movimentacoes.filter((m) => m.topicoId !== topicoId);
   salvarEstadoEscola(estado);
-  return verba.arquivada;
+  return removidas;
 }
 
-export function limparExemplosDemonstracao(estado) {
-  estado.lancamentos = [];
-  estado.modoDemonstracao = false;
-  salvarEstadoEscola(estado);
-}
+/* ==========================================================================
+   OPERAÇÕES DE DINHEIRO (ENTRA / SAI DENTRO DO TÓPICO)
+   ========================================================================== */
+export function adicionarMovimentacao(estado, dados) {
+  const caixa = estado.caixas.find((c) => c.id === dados.caixaId);
+  if (!caixa) throw new Error('Caixa não encontrada.');
 
-/**
- * Adiciona uma nova nota (gasto ou entrada) validando todos os campos essenciais.
- */
-export function adicionarLancamento(estado, dadosNota) {
-  const tipo = dadosNota.tipo === 'entrada' ? 'entrada' : 'gasto';
-  const valorCentavos = Number(dadosNota.valorCentavos);
+  const topico = caixa.topicos.find((t) => t.id === dados.topicoId);
+  if (!topico) throw new Error('Escolha um tópico dentro da caixa.');
 
+  const tipo = dados.tipo === 'entrada' ? 'entrada' : 'gasto';
+  const valorCentavos = Number(dados.valorCentavos);
   if (!Number.isInteger(valorCentavos) || valorCentavos <= 0) {
     throw new Error('Digite um valor em reais maior que zero.');
   }
 
-  const verbaValida = estado.verbas.some((v) => v.id === dadosNota.verbaId && !v.arquivada);
-  if (!verbaValida) {
-    throw new Error('Escolha uma verba válida para esta nota.');
-  }
-
-  const descricao = limparTexto(dadosNota.descricao, 140);
+  const descricao = limparTexto(dados.descricao, 160);
   if (!descricao) {
-    throw new Error('Escreva ou toque no motivo desta nota.');
+    throw new Error('Escreva uma descrição curta para este valor.');
   }
 
-  const data = typeof dadosNota.data === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dadosNota.data)
-    ? dadosNota.data
+  const data = typeof dados.data === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dados.data)
+    ? dados.data
     : new Date().toISOString().slice(0, 10);
 
-  const fornecedorNome = limparTexto(dadosNota.fornecedorNome || '', 80);
-
-  const novaNota = {
-    id: `nota-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+  const novaMov = {
+    id: `mov-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    caixaId: caixa.id,
+    topicoId: topico.id,
     tipo,
-    verbaId: dadosNota.verbaId,
-    categoriaPdde: dadosNota.categoriaPdde || 'custeio',
     valorCentavos,
     data,
     descricao,
-    fornecedorNome,
-    temNotinha: Boolean(dadosNota.anexoId),
-    anexoId: dadosNota.anexoId || null,
+    temNotinha: Boolean(dados.anexoId),
+    anexoId: dados.anexoId || null,
   };
 
-  estado.lancamentos.push(novaNota);
+  estado.movimentacoes.push(novaMov);
   salvarEstadoEscola(estado);
-  return novaNota;
+  return novaMov;
 }
 
-/**
- * Atualiza uma nota já existente (correção de valor, data, verba, descrição, fornecedor ou foto).
- */
-export function atualizarLancamento(estado, notaId, dadosAtualizados) {
-  const nota = estado.lancamentos.find((item) => item.id === notaId);
-  if (!nota) {
-    throw new Error('Nota não encontrada para correção.');
-  }
+export function atualizarMovimentacao(estado, movId, dados) {
+  const mov = estado.movimentacoes.find((m) => m.id === movId);
+  if (!mov) throw new Error('Lançamento não encontrado.');
 
-  const tipo = dadosAtualizados.tipo === 'entrada' ? 'entrada' : 'gasto';
-  const valorCentavos = Number(dadosAtualizados.valorCentavos);
-
+  const valorCentavos = Number(dados.valorCentavos);
   if (!Number.isInteger(valorCentavos) || valorCentavos <= 0) {
     throw new Error('Digite um valor em reais maior que zero.');
   }
 
-  const verbaValida = estado.verbas.some((v) => v.id === dadosAtualizados.verbaId && !v.arquivada);
-  if (!verbaValida) {
-    throw new Error('Escolha uma verba válida para esta nota.');
+  const descricao = limparTexto(dados.descricao, 160);
+  if (!descricao) throw new Error('Escreva uma descrição curta.');
+
+  mov.tipo = dados.tipo === 'entrada' ? 'entrada' : 'gasto';
+  mov.valorCentavos = valorCentavos;
+  mov.descricao = descricao;
+  if (typeof dados.data === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dados.data)) {
+    mov.data = dados.data;
   }
-
-  const descricao = limparTexto(dadosAtualizados.descricao, 140);
-  if (!descricao) {
-    throw new Error('Escreva ou toque no motivo desta nota.');
-  }
-
-  const data = typeof dadosAtualizados.data === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dadosAtualizados.data)
-    ? dadosAtualizados.data
-    : nota.data;
-
-  nota.tipo = tipo;
-  nota.verbaId = dadosAtualizados.verbaId;
-  nota.categoriaPdde = dadosAtualizados.categoriaPdde || nota.categoriaPdde || 'custeio';
-  nota.valorCentavos = valorCentavos;
-  nota.data = data;
-  nota.descricao = descricao;
-  nota.fornecedorNome = limparTexto(dadosAtualizados.fornecedorNome || '', 80);
-
-  if (dadosAtualizados.anexoId !== undefined) {
-    nota.anexoId = dadosAtualizados.anexoId;
-    nota.temNotinha = Boolean(dadosAtualizados.anexoId);
+  if (dados.anexoId !== undefined) {
+    mov.anexoId = dados.anexoId;
+    mov.temNotinha = Boolean(dados.anexoId);
   }
 
   salvarEstadoEscola(estado);
-  return nota;
+  return mov;
 }
 
-/**
- * Vincula uma foto/PDF de notinha a uma nota já existente.
- */
-export function vincularNotinhaNaNota(estado, notaId, anexoId) {
-  const nota = estado.lancamentos.find((item) => item.id === notaId);
-  if (!nota) {
-    throw new Error('Nota não encontrada.');
-  }
-  nota.temNotinha = true;
-  nota.anexoId = anexoId;
+export function vincularNotinhaNaMovimentacao(estado, movId, anexoId) {
+  const mov = estado.movimentacoes.find((m) => m.id === movId);
+  if (!mov) throw new Error('Lançamento não encontrado.');
+  mov.anexoId = anexoId;
+  mov.temNotinha = Boolean(anexoId);
   salvarEstadoEscola(estado);
-  return nota;
+  return mov;
 }
 
-/**
- * Remove uma nota e retorna o objeto removido (para limpeza do anexo se existir).
- */
-export function removerLancamento(estado, notaId) {
-  const indice = estado.lancamentos.findIndex((item) => item.id === notaId);
+export function removerMovimentacao(estado, movId) {
+  const indice = estado.movimentacoes.findIndex((m) => m.id === movId);
   if (indice === -1) return null;
-  const [removida] = estado.lancamentos.splice(indice, 1);
+  const [removida] = estado.movimentacoes.splice(indice, 1);
   salvarEstadoEscola(estado);
   return removida;
 }
 
-/**
- * Atualiza o nome da escola e/ou a senha de 4 números (em hash SHA-256).
- */
+/* ==========================================================================
+   CONFIGURAÇÕES E PREFERÊNCIAS
+   ========================================================================== */
+export function limparExemplosDemonstracao(estado) {
+  estado.caixas = [
+    {
+      id: `caixa-${Date.now()}`,
+      nome: 'Minha Primeira Caixa',
+      descricao: 'Clique em Editar para colocar o nome que desejar',
+      topicos: [
+        {
+          id: `top-${Date.now() + 1}`,
+          nome: 'Verba Principal',
+          contaInfo: '',
+          origemVerba: '',
+          observacoes: '',
+        },
+      ],
+    },
+  ];
+  estado.movimentacoes = [];
+  estado.modoDemonstracao = false;
+  salvarEstadoEscola(estado);
+}
+
 export async function atualizarConfiguracoesEscola(estado, { nomeEscola, novoPin }) {
   const nomeLimpo = limparTexto(nomeEscola, 80);
   if (!nomeLimpo) {
@@ -448,22 +441,25 @@ export async function atualizarConfiguracoesEscola(estado, { nomeEscola, novoPin
 }
 
 export function obterSessaoLembrada() {
-  return typeof localStorage !== 'undefined' && localStorage.getItem(chaveSessaoEscopada()) === 'sim';
+  if (typeof localStorage === 'undefined') return false;
+  return localStorage.getItem(CHAVE_SESSAO_LEMBRAR) === 'sim';
 }
 
 export function definirSessaoLembrada(lembrar) {
   if (typeof localStorage === 'undefined') return;
   if (lembrar) {
-    localStorage.setItem(chaveSessaoEscopada(), 'sim');
+    localStorage.setItem(CHAVE_SESSAO_LEMBRAR, 'sim');
   } else {
-    localStorage.removeItem(chaveSessaoEscopada());
+    localStorage.removeItem(CHAVE_SESSAO_LEMBRAR);
   }
 }
 
 export function obterPreferenciaLetraMaior() {
+  if (typeof localStorage === 'undefined') return false;
   return localStorage.getItem(CHAVE_PREF_LETRA) === 'sim';
 }
 
 export function salvarPreferenciaLetraMaior(ativa) {
+  if (typeof localStorage === 'undefined') return;
   localStorage.setItem(CHAVE_PREF_LETRA, ativa ? 'sim' : 'nao');
 }

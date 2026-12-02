@@ -1,9 +1,3 @@
-/**
- * Service Worker leve para funcionar como Aplicativo (PWA) no celular
- * - v5: inclui rpmaster_bridge.js, ignora chamadas de API Supabase (sempre rede)
- *   e usa network-first para HTML/JS para entregar atualizações imediatamente.
- */
-
 const CACHE_NOME = 'caixa-escolar-facil-v6';
 const ARQUIVOS_BASE = [
   './',
@@ -11,14 +5,12 @@ const ARQUIVOS_BASE = [
   './manifest.json',
   './css/styles.css',
   './js/app.js',
-  './js/charts.js',
   './js/icons.js',
   './js/money.js',
   './js/security.js',
   './js/storage.js',
   './js/attachments.js',
   './js/cloud.js',
-  './js/rpmaster_bridge.js',
 ];
 
 self.addEventListener('install', (event) => {
@@ -43,18 +35,14 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
-  const url = event.request.url || '';
-  if (url.includes('supabase.co')) return;
 
   event.respondWith(
     fetch(event.request)
       .then((resposta) => {
-        if (resposta && resposta.ok && resposta.type === 'basic' && !url.includes('rpm_cef_token')) {
-          const clone = resposta.clone();
-          caches.open(CACHE_NOME).then((cache) => cache.put(event.request, clone)).catch(() => {});
-        }
+        const copia = resposta.clone();
+        caches.open(CACHE_NOME).then((cache) => cache.put(event.request, copia));
         return resposta;
       })
-      .catch(() => caches.match(event.request).then((c) => c || caches.match('./index.html')))
+      .catch(() => caches.match(event.request).then((r) => r || caches.match('./index.html')))
   );
 });
